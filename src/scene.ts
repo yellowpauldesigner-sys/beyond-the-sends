@@ -382,6 +382,7 @@ export class KemetScene {
     const stone = await makeStone(q.tex, aniso, (f) => onProgress(0.05 + f * 0.45));
     const sandN = makeSandNormal(512, aniso); onProgress(0.56); await new Promise((r) => setTimeout(r, 0));
     const sandMacro = makeSandMacro(256);
+    onProgress(0.6); await new Promise((r) => setTimeout(r, 0));
     const relief = makeRelief(q.name === 'high' ? 4096 : 2048, aniso);
     this.uniforms.uRelief.value = relief;
     onProgress(0.66); await new Promise((r) => setTimeout(r, 0));
@@ -394,10 +395,12 @@ export class KemetScene {
     this.buildSky();
     this.buildLights();
     this.buildGround(sandN, sandMacro);
+    onProgress(0.78); await new Promise((r) => setTimeout(r, 0));
     this.buildBlocks(stone);
+    onProgress(0.82); await new Promise((r) => setTimeout(r, 0));
     this.buildDust();
     this.buildShafts();
-    onProgress(0.84); await new Promise((r) => setTimeout(r, 0));
+    onProgress(0.86); await new Promise((r) => setTimeout(r, 0));
 
     if (q.msaa > 0 || q.bloom) {
       const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -418,6 +421,7 @@ export class KemetScene {
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     onProgress(1);
     this.loadMs = performance.now() - t0;
+    console.info('[KEMET] scene ready in ' + Math.round(this.loadMs) + ' ms');
   }
 
   private buildSky() {

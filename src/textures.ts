@@ -148,7 +148,6 @@ export function makeRelief(size: number, aniso: number): THREE.Texture {
   const rnd = mulberry32(1922);
   const U = size / 16; // pixels per world unit
   g.fillStyle = '#fff'; g.fillRect(0, 0, size, size);
-  try { (g as any).filter = `blur(${(U * 0.014).toFixed(2)}px)`; } catch { /* optional */ }
   g.fillStyle = '#000'; g.strokeStyle = '#000'; g.lineCap = 'round'; g.lineJoin = 'round';
   const lw = U * 0.07;
   const glyph = (cx: number, cy: number, s: number) => {
@@ -209,7 +208,16 @@ export function makeRelief(size: number, aniso: number): THREE.Texture {
       }
     }
   }
-  const img = g.getImageData(0, 0, size, size).data;
+  // Soften the carving edges with ONE blur pass over the finished drawing. (A canvas filter set while drawing
+  // is applied to every single shape, which made this step by far the slowest part of loading.)
+  let src: HTMLCanvasElement = c;
+  try {
+    const c2 = document.createElement('canvas');
+    c2.width = c2.height = size;
+    const g2 = c2.getContext('2d')!;
+    if ('filter' in g2) { (g2 as any).filter = `blur(${(U * 0.014).toFixed(2)}px)`; g2.drawImage(c, 0, 0); src = c2; }
+  } catch { /* unblurred is fine */ }
+  const img = src.getContext('2d')!.getImageData(0, 0, size, size).data;
   const red = new Uint8Array(size * size);
   for (let i = 0; i < red.length; i++) red[i] = img[i * 4];
   const t = new THREE.DataTexture(red, size, size, THREE.RedFormat);
@@ -218,5 +226,6 @@ export function makeRelief(size: number, aniso: number): THREE.Texture {
   t.generateMipmaps = true; t.anisotropy = aniso; t.colorSpace = THREE.NoColorSpace;
   t.needsUpdate = true;
   c.width = c.height = 0;
+  if (src !== c) src.width = src.height = 0;
   return t;
 }
