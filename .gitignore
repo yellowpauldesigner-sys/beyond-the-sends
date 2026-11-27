@@ -1,0 +1,5 @@
+node_modules/
+dist-capture/
+out/
+.DS_Store
+.vercel

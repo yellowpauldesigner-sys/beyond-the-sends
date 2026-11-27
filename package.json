@@ -1,0 +1,22 @@
+{
+  "name": "beyond-the-sends",
+  "private": true,
+  "version": "1.0.0",
+  "description": "KEMET — Immersive Egyptian Journey. A scroll-driven WebGL concept: a pyramid comes apart stone by stone and rebuilds as a temple.",
+  "type": "module",
+  "scripts": {
+    "bundle": "node build.mjs --min",
+    "bundle:dev": "node build.mjs"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.169.0",
+    "esbuild": "^0.24.0",
+    "gsap": "3.12.5",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "0.169.0",
+    "typescript": "^5.6.0"
+  }
+}
