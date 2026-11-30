@@ -92,9 +92,13 @@ void kemetBlock(out vec3 kPos, out vec4 kQuat, out vec3 kSize){
   float rt = max(dot(rv, uRayD), 0.0);
   vec3 rd = rv - uRayD*rt;
   float rl = length(rd);
-  float rr = 4.0 + rt*0.13;                     // wide, soft field
-  float rf = 1.0 - smoothstep(0.0, rr, rl);
-  kPos += (rd/max(rl, 0.001))*rf*rr*0.16*fl*uPush;   // a nudge, never enough to open a hole
+  float rr = 9.0 + rt*0.2;                      // a broad field that grows with depth
+  float rs = clamp(rl/rr, 0.0, 1.0);
+  float rf = (1.0 - rs)*(1.0 - rs)*fl*uPush;    // soft shoulder: neighbours bunch up, they never cross
+  vec3 rn = rd/max(rl, 0.001);
+  kPos += rn*rf*rr*0.3 + uRayD*rf*rr*0.16;      // stones part around the cursor and are pressed back
+  float ra = rf*0.85;                           // …and roll away from it as they go
+  q = qmul(vec4(normalize(cross(uRayD, rn) + vec3(0.0, 0.0001, 0.0))*sin(ra*0.5), cos(ra*0.5)), q);
   kPos.y += fl*max(0.0, 2.0 - kPos.y);   // weightless stones never dip into the sand
   kQuat = q;
   kSize = vec3(mix(aSize.x, aSize.w, smoothstep(0.0, 1.0, e2)), aSize.y, aSize.z);
@@ -341,7 +345,8 @@ export class KemetScene {
   private progress = 0;
   private pointer = new THREE.Vector2();
   private pointerS = new THREE.Vector2();
-  private pointerF = new THREE.Vector2();   // fast follower, drives the stone repulsion
+  private pointerF = new THREE.Vector2();   // sprung follower, drives the stone repulsion
+  private pointerV = new THREE.Vector2();
   private pushTarget = 0;
   private ray = new THREE.Vector3();
   private cam = { pos: [0, 0, 0], tgt: [0, 0, 0], fov: 30 };
@@ -394,7 +399,7 @@ export class KemetScene {
     this.scene.fog = new THREE.FogExp2(HAZE.getHex(), FOG_D0);
     this.buildSky();
     this.buildLights();
-    this.buildGround(sandN, sandMacro);
+    this.buildGround(sandN, sandMacro, stone, relief);
     onProgress(0.78); await new Promise((r) => setTimeout(r, 0));
     this.buildBlocks(stone);
     onProgress(0.82); await new Promise((r) => setTimeout(r, 0));
@@ -456,21 +461,20 @@ export class KemetScene {
     this.scene.add(this.hall);
   }
 
-  private buildGround(sandN: THREE.Texture, macro: THREE.Texture) {
+  private buildGround(sandN: THREE.Texture, macro: THREE.Texture, stone: { albedo: THREE.Texture; normal: THREE.Texture }, relief: THREE.Texture) {
     const SIZE = 2400, SEG = 280;
     const g = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
     g.rotateX(-Math.PI / 2);
     const pos = g.attributes.position as THREE.BufferAttribute;
     const dunes = new Fbm(4, 4, 91), micro = new Fbm(40, 3, 17);
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), z = pos.getZ(i);
+    const groundH = (x: number, z: number) => {
       const u = x / SIZE + 0.5, v = z / SIZE + 0.5;
       const dist = Math.hypot(x, Math.max(0, Math.abs(z - 55) - 175));
       const m = THREE.MathUtils.smoothstep(dist, 62, 250);
       const ridged = 1 - Math.abs(dunes.at(u, v) * 2 - 1);
-      const h = (ridged * 0.6 + dunes.at(u + 0.31, v + 0.17) * 0.4 - 0.32) * 34 * m + micro.at(u, v) * 0.24 * (1 + 3 * m);
-      pos.setY(i, h);
-    }
+      return (ridged * 0.6 + dunes.at(u + 0.31, v + 0.17) * 0.4 - 0.32) * 34 * m + micro.at(u, v) * 0.24 * (1 + 3 * m);
+    };
+    for (let i = 0; i < pos.count; i++) pos.setY(i, groundH(pos.getX(i), pos.getZ(i)));
     g.computeVertexNormals();
     sandN.repeat.set(SIZE / 6.5, SIZE / 6.5);
     macro.repeat.set(3, 3);
@@ -485,15 +489,115 @@ export class KemetScene {
     mesh.receiveShadow = true;
     this.scene.add(mesh);
 
-    // Distant monuments — barely-there silhouettes in the haze
-    const far = new THREE.MeshStandardMaterial({ color: new THREE.Color('#bfa27a'), roughness: 1 });
-    far.onBeforeCompile = holo('16.0');
-    far.customProgramCacheKey = () => 'kemet-far';
-    const add = (x: number, z: number, hgt: number, yaw: number) => {
-      const c = new THREE.Mesh(new THREE.ConeGeometry(hgt * 1.11, hgt, 4, 1), far);
-      c.position.set(x, hgt / 2 - 2, z); c.rotation.y = yaw; this.scene.add(c);
+    this.buildMonuments(stone, relief, groundH, holo);
+  }
+
+  /** The rest of the necropolis: neighbouring pyramids in the haze, an obelisk, a ruined colonnade. Static set dressing. */
+  private buildMonuments(stone: { albedo: THREE.Texture; normal: THREE.Texture }, relief: THREE.Texture, groundH: (x: number, z: number) => number, holo: (grid: string) => (sh: any) => void) {
+    const rnd = mulberry32(4107), TS = 4.2, M4 = new THREE.Matrix4(), E = new THREE.Euler(), Q = new THREE.Quaternion(), V = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
+    const at = (x: number, y: number, z: number, ry = 0, rx = 0, rz = 0) => M4.compose(V.set(x, y, z), Q.setFromEuler(E.set(rx, ry, rz)), ONE).clone();
+    // a box whose top can be narrower than its base; uv in stone-texture units, uv1 in relief-map units
+    const slab = (w0: number, d0: number, w1: number, d1: number, h: number) => {
+      const g = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+      const p = g.attributes.position as THREE.BufferAttribute, uv = g.attributes.uv as THREE.BufferAttribute;
+      const ou = rnd() * 9, ov = rnd() * 9, uv1 = new Float32Array(uv.count * 2);
+      for (let i = 0; i < p.count; i++) {
+        const top = p.getY(i) > 0, f = Math.floor(i / 6);
+        p.setXYZ(i, p.getX(i) * (top ? w1 : w0), (p.getY(i) + 0.5) * h, p.getZ(i) * (top ? d1 : d0));
+        const fw = f < 2 ? d0 : w0, fh = f === 2 || f === 3 ? d0 : h;
+        uv1[i * 2] = 0.37 + (uv.getX(i) - 0.5) * fw / 16; uv1[i * 2 + 1] = uv.getY(i) * fh / 16 + 0.11;
+        uv.setXY(i, uv.getX(i) * fw / TS + ou, uv.getY(i) * fh / TS + ov);
+      }
+      g.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
+      g.computeVertexNormals();
+      return g;
     };
-    add(-330, -560, 66, 0.5); add(250, -690, 84, 0.3); add(-120, -900, 60, 0.6); add(470, -480, 34, 0.2);
+    const drum = (r0: number, r1: number, h: number) => {
+      const g = new THREE.CylinderGeometry(r1, r0, h, 14, 1).toNonIndexed();
+      g.translate(0, h / 2, 0);
+      const uv = g.attributes.uv as THREE.BufferAttribute, ou = rnd() * 9;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 6.28 * r0 / TS + ou, uv.getY(i) * h / TS + ou);
+      g.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(uv.count * 2), 2));
+      return g;
+    };
+    const merge = (parts: [THREE.BufferGeometry, THREE.Matrix4][]) => {
+      let n = 0; for (const [g] of parts) n += g.attributes.position.count;
+      const P = new Float32Array(n * 3), N = new Float32Array(n * 3), T = new Float32Array(n * 2), T1 = new Float32Array(n * 2);
+      let o = 0;
+      for (const [g, m] of parts) {
+        g.applyMatrix4(m);
+        P.set(g.attributes.position.array, o * 3); N.set(g.attributes.normal.array, o * 3); T.set(g.attributes.uv.array, o * 2); T1.set(g.attributes.uv1.array, o * 2);
+        o += g.attributes.position.count; g.dispose();
+      }
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.BufferAttribute(P, 3)); out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+      out.setAttribute('uv', new THREE.BufferAttribute(T, 2)); out.setAttribute('uv1', new THREE.BufferAttribute(T1, 2));
+      return out;
+    };
+    const seat = (x: number, z: number, r: number) => Math.min(groundH(x, z), groundH(x - r, z - r), groundH(x + r, z - r), groundH(x - r, z + r), groundH(x + r, z + r));
+
+    // — neighbouring pyramids: stepped courses, worn apex, half-claimed by the dunes. Thinner haze than the scene's, so they still read.
+    const farMat = new THREE.MeshStandardMaterial({ map: stone.albedo, color: new THREE.Color('#d9c4a3'), roughness: 1, metalness: 0 });
+    const holoFar = holo('16.0');
+    farMat.onBeforeCompile = (sh: any) => { holoFar(sh); sh.vertexShader = sh.vertexShader.replace('#include <fog_vertex>', 'vFogDepth = -mvPosition.z*0.7;'); };
+    farMat.customProgramCacheKey = () => 'kemet-far';
+    const far: [THREE.BufferGeometry, THREE.Matrix4][] = [];
+    const pyramid = (x: number, z: number, hgt: number, yaw: number, worn = 0.06) => {
+      const base = hgt * 1.57, n = Math.max(14, Math.round(hgt / 1.9)), ch = hgt / n, y0 = seat(x, z, base * 0.4) - 1.5;
+      for (let i = 0; i < n; i++) {
+        const t = i / n; if (t > 1 - worn) break;
+        const w = base * (1 - t) * (1 + (rnd() - 0.5) * 0.02), w1 = Math.max(0.5, w - base / n * 0.35);
+        far.push([slab(w, w, w1, w1, ch * 1.02), at(x, y0 + i * ch, z, yaw)]);
+      }
+    };
+    pyramid(170, -275, 50, 0.42); pyramid(-132, -205, 23, 0.3, 0.1); pyramid(-165, -232, 15, 0.3, 0.14); pyramid(-98, -228, 12, 0.3, 0.2);
+    pyramid(-380, -560, 80, 0.5); pyramid(290, -700, 92, 0.3); pyramid(-120, -900, 64, 0.6); pyramid(480, -470, 36, 0.2, 0.1);
+    this.scene.add(new THREE.Mesh(merge(far), farMat));
+
+    // — close by: a standing obelisk, a ruined colonnade, fallen stones
+    const near: [THREE.BufferGeometry, THREE.Matrix4][] = [];
+    const rubble = (x: number, z: number, s: number) => near.push([slab(s * (1 + rnd()), s * (0.7 + rnd() * 0.6), s * (1 + rnd()), s * (0.7 + rnd() * 0.6), s * (0.6 + rnd() * 0.5)), at(x, groundH(x, z) - s * 0.28, z, rnd() * 6.28, (rnd() - 0.5) * 0.5, (rnd() - 0.5) * 0.5)]);
+    const CX = 48, CZ = -102, STEP = 6.4, standing = [1, 1, 1, 0.42, 1, 1, 0.2, 0.62];
+    standing.forEach((k, i) => {
+      const x = CX + i * STEP, z = CZ + (rnd() - 0.5) * 0.3, y = groundH(x, z) - 0.3, hgt = 12.5 * k;
+      near.push([drum(2.15, 2.0, 0.9), at(x, y, z)]);
+      near.push([drum(1.5, k === 1 ? 1.34 : 1.5 - 0.16 * k, hgt), at(x, y + 0.9, z, rnd() * 6, k === 1 ? 0 : 0.02)]);
+      if (k === 1) {
+        near.push([drum(1.36, 2.5, 2.3), at(x, y + 0.9 + hgt, z)]);
+        near.push([slab(2.7, 2.7, 2.7, 2.7, 0.8), at(x, y + 3.2 + hgt, z)]);
+      } else {                                   // its upper drums lie where they fell
+        near.push([drum(1.42, 1.38, 3.2 + rnd() * 2), at(x + 2 + rnd() * 3, y + 1.1, z + 5 + rnd() * 5, rnd() * 6.28, Math.PI / 2 - 0.06)]);
+        rubble(x - 2 + rnd() * 4, z + 3 + rnd() * 6, 1.3);
+      }
+    });
+    for (const i of [0, 1, 4]) {                 // what is left of the architrave
+      const y = groundH(CX + (i + 0.5) * STEP, CZ) - 0.3 + 0.9 + 12.5 + 3.1 + 0.8;
+      near.push([slab(STEP + 2.2, 2.5, STEP + 2.2, 2.5, 2.1), at(CX + (i + 0.5) * STEP, y, CZ)]);
+    }
+    for (let i = 0; i < 12; i++) rubble(CX - 8 + rnd() * 62, CZ - 6 + rnd() * 20, 1.1 + rnd() * 1.4);
+    for (let i = 0; i < 7; i++) rubble(-72 + rnd() * 26, -112 + rnd() * 24, 1 + rnd() * 1.3);
+    const nearMat = new THREE.MeshStandardMaterial({ map: stone.albedo, normalMap: stone.normal, normalScale: new THREE.Vector2(1.2, 1.2), color: new THREE.Color('#e6d3b4'), roughness: 1, metalness: 0 });
+    nearMat.onBeforeCompile = holo('8.0');
+    nearMat.customProgramCacheKey = () => 'kemet-near';
+    const nearMesh = new THREE.Mesh(merge(near), nearMat);
+    nearMesh.castShadow = true; nearMesh.receiveShadow = true;
+    this.scene.add(nearMesh);
+
+    // the obelisk carries inscriptions: the relief map as a bump on a second uv set
+    const OX = -60, OZ = -102, oy = groundH(OX, OZ) - 0.4;
+    const ob = merge([
+      [slab(5.6, 5.6, 5.2, 5.2, 1.7), at(OX, oy, OZ, 0.2)],
+      [slab(3.5, 3.5, 2.35, 2.35, 28), at(OX, oy + 1.7, OZ, 0.2)],
+      [slab(2.35, 2.35, 0.06, 0.06, 2.9), at(OX, oy + 29.7, OZ, 0.2)],
+    ]);
+    const glyphs = relief.clone(); glyphs.channel = 1; glyphs.needsUpdate = true;
+    const obMat = nearMat.clone();
+    obMat.normalMap = null; obMat.bumpMap = glyphs; obMat.bumpScale = 5;
+    obMat.onBeforeCompile = holo('8.0');
+    obMat.customProgramCacheKey = () => 'kemet-obelisk';
+    const obMesh = new THREE.Mesh(ob, obMat);
+    obMesh.castShadow = true; obMesh.receiveShadow = true;
+    this.scene.add(obMesh);
   }
 
   private buildBlocks(stone: { albedo: THREE.Texture; normal: THREE.Texture; orm: THREE.Texture }) {
@@ -751,15 +855,19 @@ export class KemetScene {
     cam.updateProjectionMatrix();
     this.sky.position.copy(cam.position);
     // pointer ray for the repulsion
-    const kf = 1 - Math.exp(-dt * 7);
-    this.pointerF.x += (this.pointer.x - this.pointerF.x) * kf;
-    this.pointerF.y += (this.pointer.y - this.pointerF.y) * kf;
+    // a lightly under-damped spring: the field trails the cursor and overshoots a touch, so the stones sway
+    for (let n = Math.max(1, Math.ceil(dt / 0.012)), h = Math.min(dt, 0.1) / n, i = 0; i < n; i++) {
+      this.pointerV.x += ((this.pointer.x - this.pointerF.x) * 46 - this.pointerV.x * 8.5) * h;
+      this.pointerV.y += ((this.pointer.y - this.pointerF.y) * 46 - this.pointerV.y * 8.5) * h;
+      this.pointerF.x += this.pointerV.x * h; this.pointerF.y += this.pointerV.y * h;
+    }
     cam.updateMatrixWorld();
     this.ray.set(this.pointerF.x, -this.pointerF.y, 0.5).unproject(cam).sub(cam.position).normalize();
     this.holoU.uCamM.value.copy(cam.matrixWorld);
     U.uRayO.value.copy(cam.position);
     U.uRayD.value.copy(this.ray);
-    U.uPush.value += ((this.reduced || cap ? 0 : this.pushTarget) - U.uPush.value) * (1 - Math.exp(-dt * 3));
+    const sweep = Math.min(0.3, this.pointerV.length() * 0.22);   // a quick pass shoves a little harder
+    U.uPush.value += ((this.reduced || cap ? 0 : this.pushTarget * (1 + sweep)) - U.uPush.value) * (1 - Math.exp(-dt * 3.5));
     // shadow frustum follows the action from the pyramid to the temple
     const sz = M.lerp(0, TEMPLE_Z - 18, M.smoothstep(p, 0.34, 0.66));
     this.sun.target.position.set(0, 0, sz);
