@@ -520,18 +520,27 @@ export class KemetScene {
       g.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(uv.count * 2), 2));
       return g;
     };
-    const merge = (parts: [THREE.BufferGeometry, THREE.Matrix4][]) => {
+    type Part = [THREE.BufferGeometry, THREE.Matrix4, number?];   // geometry, placement, ground level under it
+    // Ground haze: every monument dissolves into blown sand toward its foot, more so with distance.
+    const haze = (fall: string, base: (sh: any) => void) => (sh: any) => {
+      base(sh);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aH; varying float vH;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = aH;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vH;')
+        .replace('#include <fog_fragment>', `#include <fog_fragment>\ngl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, exp(-max(vH, 0.0)/${fall})*0.94*smoothstep(90.0, 300.0, vFogDepth));`);
+    };
+    const merge = (parts: Part[]) => {
       let n = 0; for (const [g] of parts) n += g.attributes.position.count;
-      const P = new Float32Array(n * 3), N = new Float32Array(n * 3), T = new Float32Array(n * 2), T1 = new Float32Array(n * 2);
+      const P = new Float32Array(n * 3), N = new Float32Array(n * 3), T = new Float32Array(n * 2), T1 = new Float32Array(n * 2), H = new Float32Array(n);
       let o = 0;
-      for (const [g, m] of parts) {
+      for (const [g, m, y0] of parts) {
         g.applyMatrix4(m);
+        for (let i = 0, c = g.attributes.position.count; i < c; i++) H[o + i] = g.attributes.position.getY(i) - (y0 ?? 0);
         P.set(g.attributes.position.array, o * 3); N.set(g.attributes.normal.array, o * 3); T.set(g.attributes.uv.array, o * 2); T1.set(g.attributes.uv1.array, o * 2);
         o += g.attributes.position.count; g.dispose();
       }
       const out = new THREE.BufferGeometry();
       out.setAttribute('position', new THREE.BufferAttribute(P, 3)); out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-      out.setAttribute('uv', new THREE.BufferAttribute(T, 2)); out.setAttribute('uv1', new THREE.BufferAttribute(T1, 2));
+      out.setAttribute('uv', new THREE.BufferAttribute(T, 2)); out.setAttribute('uv1', new THREE.BufferAttribute(T1, 2)); out.setAttribute('aH', new THREE.BufferAttribute(H, 1));
       return out;
     };
     const seat = (x: number, z: number, r: number) => Math.min(groundH(x, z), groundH(x - r, z - r), groundH(x + r, z - r), groundH(x - r, z + r), groundH(x + r, z + r));
@@ -539,15 +548,15 @@ export class KemetScene {
     // — neighbouring pyramids: stepped courses, worn apex, half-claimed by the dunes. Thinner haze than the scene's, so they still read.
     const farMat = new THREE.MeshStandardMaterial({ map: stone.albedo, color: new THREE.Color('#d9c4a3'), roughness: 1, metalness: 0 });
     const holoFar = holo('16.0');
-    farMat.onBeforeCompile = (sh: any) => { holoFar(sh); sh.vertexShader = sh.vertexShader.replace('#include <fog_vertex>', 'vFogDepth = -mvPosition.z*0.7;'); };
+    farMat.onBeforeCompile = haze('7.0', (sh: any) => { holoFar(sh); sh.vertexShader = sh.vertexShader.replace('#include <fog_vertex>', 'vFogDepth = -mvPosition.z*0.7;'); });
     farMat.customProgramCacheKey = () => 'kemet-far';
-    const far: [THREE.BufferGeometry, THREE.Matrix4][] = [];
+    const far: Part[] = [];
     const pyramid = (x: number, z: number, hgt: number, yaw: number, worn = 0.06) => {
       const base = hgt * 1.57, n = Math.max(14, Math.round(hgt / 1.9)), ch = hgt / n, y0 = seat(x, z, base * 0.4) - 1.5;
       for (let i = 0; i < n; i++) {
         const t = i / n; if (t > 1 - worn) break;
         const w = base * (1 - t) * (1 + (rnd() - 0.5) * 0.02), w1 = Math.max(0.5, w - base / n * 0.35);
-        far.push([slab(w, w, w1, w1, ch * 1.02), at(x, y0 + i * ch, z, yaw)]);
+        far.push([slab(w, w, w1, w1, ch * 1.02), at(x, y0 + i * ch, z, yaw), groundH(x, z)]);
       }
     };
     pyramid(170, -275, 50, 0.42); pyramid(-132, -205, 23, 0.3, 0.1); pyramid(-165, -232, 15, 0.3, 0.14); pyramid(-98, -228, 12, 0.3, 0.2);
@@ -555,7 +564,7 @@ export class KemetScene {
     this.scene.add(new THREE.Mesh(merge(far), farMat));
 
     // — close by: a standing obelisk, a ruined colonnade, fallen stones
-    const near: [THREE.BufferGeometry, THREE.Matrix4][] = [];
+    const near: Part[] = [];
     const rubble = (x: number, z: number, s: number) => near.push([slab(s * (1 + rnd()), s * (0.7 + rnd() * 0.6), s * (1 + rnd()), s * (0.7 + rnd() * 0.6), s * (0.6 + rnd() * 0.5)), at(x, groundH(x, z) - s * 0.28, z, rnd() * 6.28, (rnd() - 0.5) * 0.5, (rnd() - 0.5) * 0.5)]);
     const CX = 48, CZ = -102, STEP = 6.4, standing = [1, 1, 1, 0.42, 1, 1, 0.2, 0.62];
     standing.forEach((k, i) => {
@@ -570,14 +579,10 @@ export class KemetScene {
         rubble(x - 2 + rnd() * 4, z + 3 + rnd() * 6, 1.3);
       }
     });
-    for (const i of [0, 1, 4]) {                 // what is left of the architrave
-      const y = groundH(CX + (i + 0.5) * STEP, CZ) - 0.3 + 0.9 + 12.5 + 3.1 + 0.8;
-      near.push([slab(STEP + 2.2, 2.5, STEP + 2.2, 2.5, 2.1), at(CX + (i + 0.5) * STEP, y, CZ)]);
-    }
     for (let i = 0; i < 12; i++) rubble(CX - 8 + rnd() * 62, CZ - 6 + rnd() * 20, 1.1 + rnd() * 1.4);
     for (let i = 0; i < 7; i++) rubble(-72 + rnd() * 26, -112 + rnd() * 24, 1 + rnd() * 1.3);
     const nearMat = new THREE.MeshStandardMaterial({ map: stone.albedo, normalMap: stone.normal, normalScale: new THREE.Vector2(1.2, 1.2), color: new THREE.Color('#e6d3b4'), roughness: 1, metalness: 0 });
-    nearMat.onBeforeCompile = holo('8.0');
+    nearMat.onBeforeCompile = haze('3.2', holo('8.0'));
     nearMat.customProgramCacheKey = () => 'kemet-near';
     const nearMesh = new THREE.Mesh(merge(near), nearMat);
     nearMesh.castShadow = true; nearMesh.receiveShadow = true;
@@ -593,7 +598,7 @@ export class KemetScene {
     const glyphs = relief.clone(); glyphs.channel = 1; glyphs.needsUpdate = true;
     const obMat = nearMat.clone();
     obMat.normalMap = null; obMat.bumpMap = glyphs; obMat.bumpScale = 5;
-    obMat.onBeforeCompile = holo('8.0');
+    obMat.onBeforeCompile = haze('3.2', holo('8.0'));
     obMat.customProgramCacheKey = () => 'kemet-obelisk';
     const obMesh = new THREE.Mesh(ob, obMat);
     obMesh.castShadow = true; obMesh.receiveShadow = true;
