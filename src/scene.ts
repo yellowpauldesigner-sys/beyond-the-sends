@@ -96,8 +96,8 @@ void kemetBlock(out vec3 kPos, out vec4 kQuat, out vec3 kSize){
   float rs = clamp(rl/rr, 0.0, 1.0);
   float rf = (1.0 - rs)*(1.0 - rs)*fl*uPush;    // soft shoulder: neighbours bunch up, they never cross
   vec3 rn = rd/max(rl, 0.001);
-  kPos += rn*rf*rr*0.3 + uRayD*rf*rr*0.16;      // stones part around the cursor and are pressed back
-  float ra = rf*0.85;                           // …and roll away from it as they go
+  kPos += rn*rf*rr*0.14 + uRayD*rf*rr*0.1;      // stones part around the cursor and are pressed back
+  float ra = rf*0.7;                           // …and roll away from it as they go
   q = qmul(vec4(normalize(cross(uRayD, rn) + vec3(0.0, 0.0001, 0.0))*sin(ra*0.5), cos(ra*0.5)), q);
   kPos.y += fl*max(0.0, 2.0 - kPos.y);   // weightless stones never dip into the sand
   kQuat = q;
