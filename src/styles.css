@@ -16,8 +16,8 @@
   --serif: 'PP Editorial New', 'Times New Roman', serif;
 }
 * { box-sizing: border-box; }
-html { background: #6395c2; -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: #6395c2; color: #fff; font-family: var(--sans); font-weight: 400; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+html { background: #d5c6b2; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: #d5c6b2; color: #fff; font-family: var(--sans); font-weight: 400; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
 html:not(.ready) body { overflow: hidden; }
 a { color: inherit; text-decoration: none; }
 p, h1, h2, ul { margin: 0; padding: 0; font-weight: 400; }

@@ -920,18 +920,17 @@ export class KemetScene {
     if (this.running) return;
     this.running = true;
     this.clock.start();
-    window.addEventListener('resize', this.resize);
+    window.addEventListener('resize', () => { this.resize(); if (this.running) { this.camera.updateProjectionMatrix(); this.render(); } });
     this.renderer.setAnimationLoop(() => {
       const dt = Math.min(0.1, this.clock.getDelta());
+      this.adapt(dt, this.clock.elapsedTime);   // before the draw: resizing the buffer clears it, so the same frame must repaint it
       this.update(dt);
       this.render();
-      this.adapt(dt, this.clock.elapsedTime);
     });
   }
 
   dispose() {
     this.running = false;
-    window.removeEventListener('resize', this.resize);
     this.renderer.setAnimationLoop(null);
     this.renderer.dispose();
   }
